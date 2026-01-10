@@ -1,0 +1,9 @@
+# Databases
+signal-cli-history.db
+*.db
+*.db-wal
+*.db-shm
+
+# Built binaries
+signal-cli-history
+signal-cli-history.exe
