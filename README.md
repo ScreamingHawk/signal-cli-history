@@ -1,6 +1,6 @@
 # signal-cli-history
 
-A small Go library + CLI that ingests `signal-cli ... -o json receive` output (newline-delimited JSON) into a SQLite database, and exposes a Go query API (no raw SQL) for other apps.
+A small Go library that ingests `signal-cli` JSON receive events into a SQLite database and exposes a Go query API (no raw SQL) for other apps.
 
 Design goals:
 - Treat `signal-cli` output as NDJSON (one JSON object per line)
@@ -10,125 +10,49 @@ Design goals:
 ## Install
 
 ```bash
-go build -o signal-cli-history ./cmd/signal-cli-history
-```
-
-Or install into your Go bin:
-
-```bash
-go install ./cmd/signal-cli-history
-```
-
-## CLI usage
-
-### Daemon (recommended)
-
-Run a long-lived ingester like Signal Desktop: keep `signal-cli` receiving, and continuously ingest events from the daemon SSE stream.
-
-```bash
-./signal-cli-history daemon \
-  --db ~/signal-history.sqlite \
-  --account +6421xxxxxxx \
-  --daemon-url http://127.0.0.1:8080 \
-  --start-daemon \
-  --daemon-log ~/signal-cli-daemon.log
-```
-
-Notes:
-- `--start-daemon` is optional; omit it if you already run the daemon yourself.
-- On startup it also calls JSON-RPC `sendSyncRequest` to nudge linked-device sync.
-
-### Sync (one-shot)
-
-Default (calls `signal-cli receive` and ingests the NDJSON output):
-
-```bash
-./signal-cli-history sync \
-  --db ~/signal-history.sqlite \
-  --account +6421xxxxxxx \
-  -- \
-  -t 1
-```
-
-Daemon mode (recommended if you want **sent message** sync events with destination/group info):
-
-```bash
-./signal-cli-history sync \
-  --db ~/signal-history.sqlite \
-  --account +6421xxxxxxx \
-  --daemon-url http://127.0.0.1:8080 \
-  --seconds 15
-```
-
-What it runs under the hood:
-
-- Receive mode:
-
-```text
-signal-cli [--config <dir>] -a <account> -o json receive [extra args...]
-```
-
-- Daemon mode:
-
-```text
-GET http://127.0.0.1:8080/api/v1/events
-```
-
-### Export (LLM-friendly)
-
-Export a thread as compact JSONL (one JSON object per line):
-
-```bash
-./signal-cli-history export --db ~/signal-history.sqlite --account +6421xxxxxxx --group <base64-group-id> --limit 200 > thread.jsonl
-```
-
-Each line looks like:
-
-```json
-{"ts_ms":1730000000000,"dir":"out","account":"+64...","group_id":"...","body":"hi"}
-```
-
-### Inspect
-
-List inferred threads (computed from stored messages):
-
-```bash
-./signal-cli-history threads --db ~/signal-history.sqlite --account +6421xxxxxxx
-```
-
-List messages in a direct thread:
-
-```bash
-./signal-cli-history messages --db ~/signal-history.sqlite --account +6421xxxxxxx --with +6421yyyyyyy
-```
-
-List messages in a group thread:
-
-```bash
-./signal-cli-history messages --db ~/signal-history.sqlite --account +6421xxxxxxx --group <base64-group-id>
-```
-
-### Reindex (backfill)
-
-If you upgrade the parser (or you previously ingested rows before group IDs were extracted for outgoing sync messages), you can backfill projection fields from `raw_json`:
-
-```bash
-./signal-cli-history reindex --db ~/signal-history.sqlite --account +6421xxxxxxx --limit 10000
+go get github.com/ScreamingHawk/signal-cli-history/history
 ```
 
 ## Go library usage
 
 ```go
-store, err := history.Open(ctx, history.OpenOptions{Path: "/path/to/history.sqlite"})
-if err != nil { /* ... */ }
-defer store.Close()
+package main
 
-msgs, err := store.List(ctx, history.ListFilter{Account: "+6421...", With: "+6421...", Limit: 100})
-last, err := store.LastPeer(ctx, "+6421...")
+import (
+	"context"
+	"fmt"
+
+	"github.com/ScreamingHawk/signal-cli-history/history"
+)
+
+func main() {
+	ctx := context.Background()
+
+	store, err := history.Open(ctx, history.OpenOptions{Path: "/path/to/history.sqlite"})
+	if err != nil {
+		panic(err)
+	}
+	defer store.Close()
+
+	msgs, err := store.List(ctx, history.ListFilter{Account: "+6421...", With: "+6421...", Limit: 100})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("messages:", len(msgs))
+
+	last, err := store.LastPeer(ctx, "+6421...")
+	if err != nil {
+		panic(err)
+	}
+	if last != nil {
+		fmt.Println("last message:", last.Body)
+	}
+}
 ```
 
-Package:
-- `history`: schema/migrations, ingestion (`SyncByReceive`, `SyncBySSE`), backfill (`Backfill`), and query APIs (`List`, `LastPeer`, ...).
+The `history` package provides schema/migrations, ingestion (`SyncByReceive`, `SyncBySSE`), backfill (`Backfill`), and query APIs (`List`, `LastPeer`, ...).
+
+**Sensitive data:** the database stores message bodies and the complete raw event JSON. Keep the database and any exports private; do not commit them to source control.
 
 ## Suggested schema
 
@@ -182,7 +106,7 @@ The parser (`history.Envelope`) is intentionally minimal and only extracts:
 - Group id (`dataMessage.groupInfo.groupId` or `sentMessage.groupInfo.groupId`)
 - Body (`message`)
 
-If you upgrade the parser after you already ingested rows, run `reindex` to backfill missing fields from stored `raw_json`.
+If you upgrade the parser after you already ingested rows, call `store.Backfill(ctx, account, limit)` to backfill missing fields from stored `raw_json`.
 
 The full JSON line is stored unchanged in `raw_json`.
 

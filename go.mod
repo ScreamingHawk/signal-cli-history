@@ -1,4 +1,4 @@
-module github.com/michaelstanden/signal-cli-history
+module github.com/ScreamingHawk/signal-cli-history
 
 go 1.22
 
